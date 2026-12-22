@@ -163,5 +163,5 @@ case ":$PATH:" in
 esac
 
 if [ "$DRY_RUN" -eq 0 ]; then
-  "$TARGET" --help >/dev/null 2>&1 && printf 'Verification passed: %s --help\n' "$TARGET"
+  "$TARGET" --help >/dev/null 2>&1 && printf 'Verification passed: %s --help ✅\n' "$TARGET"
 fi
