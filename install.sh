@@ -1,11 +1,11 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO_OWNER="${AGYP_REPO_OWNER:-OWNER}"
-REPO_NAME="${AGYP_REPO_NAME:-REPO}"
+REPO_OWNER="${AGYP_REPO_OWNER:-TheMagicianDev}"
+REPO_NAME="${AGYP_REPO_NAME:-agyp}"
 REPO_REF="${AGYP_REPO_REF:-main}"
 SCRIPT_PATH="${AGYP_SCRIPT_PATH:-agyp}"
-RAW_URL="${AGYP_RAW_URL:-[https://raw.githubusercontent.com/$](https://raw.githubusercontent.com/$){REPO_OWNER}/${REPO_NAME}/${REPO_REF}/${SCRIPT_PATH}}"
+RAW_URL="${AGYP_RAW_URL:-https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_REF}/${SCRIPT_PATH}}"
 SHA256_URL="${AGYP_SHA256_URL:-}"
 
 MODE="auto"
