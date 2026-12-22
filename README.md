@@ -17,16 +17,22 @@ Instead of overwriting a single shared OS keyring login every time you switch pr
 ### Direct one-liner from GitHub (replace OWNER/REPO/BRANCH)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/BRANCH/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/TheMagicianDev/agyp/main/install.sh | sh
 ```
 
 ### Force user-level install (~/.local/bin, no sudo)
 
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/BRANCH/install.sh | sh -s -- --user
+```sh
+curl -fsSL https://raw.githubusercontent.com/TheMagicianDev/agyp/main/install.sh | sh -s -- --user
+```
 
 ### Force system-wide install (/usr/local/bin)
 
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/BRANCH/install.sh | sh -s -- --system 3. Verify:
+```sh
+curl -fsSL https://raw.githubusercontent.com/TheMagicianDev/agyp/main/install.sh | sh -s -- --system
+```
+
+### Verify
 
 ```sh
 agyp --help
