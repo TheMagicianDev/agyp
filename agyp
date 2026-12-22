@@ -1,0 +1,202 @@
+#!/usr/bin/env sh
+set -eu
+umask 077
+
+AGYP_ROOT="${AGYP_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/agyp}"
+PROFILES_DIR="$AGYP_ROOT/profiles"
+DEFAULT_FILE="$AGYP_ROOT/default"
+SHARED_DIR="${AGY_SHARED_DIR:-$HOME/.gemini/antigravity-cli}"
+AGY_BIN="${AGY_BIN:-agy}"
+
+mkdir -p "$PROFILES_DIR"
+chmod 700 "$AGYP_ROOT" "$PROFILES_DIR" 2>/dev/null || true
+
+usage() {
+  cat <<'EOF'
+Usage:
+  agyp -p <profile> [-- <agy args...>]      Launch agy with <profile>
+  agyp --profile <profile> [-- <agy args...>]
+  agyp list                                  List profiles (* = default)
+  agyp init <profile> [-- <agy args...>]     Create profile and sign in
+  agyp default <profile>                     Set default profile
+  agyp login <profile> [-- <agy args...>]    Log in to a profile
+  agyp logout <profile>                      Log out of a profile
+  agyp rm <profile> [--force]                Delete a profile (prompts unless --force)
+  agyp path <profile>                        Print profile data dir
+  agyp doctor <profile>                      Show resolved binary, dir, and env
+  agyp run [-- <agy args...>]                Launch the default profile
+EOF
+}
+
+die() {
+  printf 'agyp: %s\n' "$*" >&2
+  exit 1
+}
+
+validate_name() {
+  name="${1:-}"
+  case "$name" in
+    "") die "profile name is required" ;;
+    list|ls|init|default|login|logout|rm|path|doctor|run|help)
+      die "reserved name: '$name'"
+      ;;
+  esac
+  # Match agyx-style safe names: [a-z][a-z0-9_-]{0,31}
+  if ! printf '%s' "$name" | grep -Eq '^[a-z][a-z0-9_-]{0,31}$'; then
+    die "invalid profile name '$name' (use lowercase letters, numbers, _, -; max 32 chars, start with letter)"
+  fi
+}
+
+get_default() {
+  if [ -f "$DEFAULT_FILE" ]; then
+    tr -d '[:space:]' < "$DEFAULT_FILE"
+  fi
+}
+
+set_default_atomic() {
+  name="$1"
+  tmp="$(mktemp "$AGYP_ROOT/.default.XXXXXX")"
+  printf '%s\n' "$name" > "$tmp"
+  mv -f "$tmp" "$DEFAULT_FILE"
+}
+
+profile_dir() {
+  printf '%s/%s\n' "$PROFILES_DIR" "$1"
+}
+
+link_shared_assets() {
+  dir="$1"
+  [ -d "$SHARED_DIR" ] || return 0
+  for item in skills mcp history.jsonl; do
+    src="$SHARED_DIR/$item"
+    dst="$dir/$item"
+    if [ -e "$src" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
+      ln -s "$src" "$dst"
+    fi
+  done
+}
+
+ensure_profile() {
+  name="$1"
+  validate_name "$name"
+  dir="$(profile_dir "$name")"
+  mkdir -p "$dir"
+  chmod 700 "$dir" 2>/dev/null || true
+  link_shared_assets "$dir"
+}
+
+run_agy() {
+  name="$1"
+  shift
+  ensure_profile "$name"
+  dir="$(profile_dir "$name")"
+  command -v "$AGY_BIN" >/dev/null 2>&1 || die "binary not found: $AGY_BIN"
+  AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 exec "$AGY_BIN" --app_data_dir "$dir" "$@"
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  ""|-h|--help|help)
+    usage
+    ;;
+  list|ls)
+    def="$(get_default)"
+    found=0
+    for d in "$PROFILES_DIR"/*; do
+      [ -d "$d" ] || continue
+      found=1
+      name="$(basename "$d")"
+      if [ "$name" = "$def" ]; then
+        printf '* %s\t%s\n' "$name" "$d"
+      else
+        printf '  %s\t%s\n' "$name" "$d"
+      fi
+    done
+    [ "$found" -eq 1 ] || echo "No profiles yet. Run: agyp init work"
+    ;;
+  init)
+    name="${2:-}"
+    validate_name "$name"
+    shift 2
+    [ "${1:-}" = "--" ] && shift || true
+    ensure_profile "$name"
+    dir="$(profile_dir "$name")"
+    command -v "$AGY_BIN" >/dev/null 2>&1 || die "binary not found: $AGY_BIN"
+    if AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 "$AGY_BIN" --app_data_dir "$dir" login "$@"; then
+      [ -f "$DEFAULT_FILE" ] || set_default_atomic "$name"
+    else
+      die "login failed for '$name' (default profile unchanged)"
+    fi
+    ;;
+  default)
+    name="${2:-}"
+    validate_name "$name"
+    [ -d "$(profile_dir "$name")" ] || die "profile '$name' does not exist (run: agyp init $name)"
+    set_default_atomic "$name"
+    echo "Default profile set to: $name"
+    ;;
+  login)
+    name="${2:-}"
+    validate_name "$name"
+    shift 2
+    [ "${1:-}" = "--" ] && shift || true
+    run_agy "$name" login "$@"
+    ;;
+  logout)
+    name="${2:-}"
+    validate_name "$name"
+    run_agy "$name" logout
+    ;;
+  rm)
+    name="${2:-}"
+    force="${3:-}"
+    validate_name "$name"
+    dir="$(profile_dir "$name")"
+    [ -d "$dir" ] || die "profile '$name' does not exist"
+    if [ "$force" != "--force" ]; then
+      printf "Delete profile '%s' (%s)? [y/N] " "$name" "$dir"
+      read -r reply
+      case "$reply" in
+        y|Y|yes|YES) ;;
+        *) echo "Cancelled."; exit 0 ;;
+      esac
+    fi
+    rm -rf "$dir"
+    if [ "$(get_default)" = "$name" ]; then
+      rm -f "$DEFAULT_FILE"
+    fi
+    echo "Removed profile: $name"
+    ;;
+  path)
+    name="${2:-}"
+    validate_name "$name"
+    profile_dir "$name"
+    ;;
+  doctor)
+    name="${2:-}"
+    validate_name "$name"
+    dir="$(profile_dir "$name")"
+    printf 'AGY_BIN=%s (%s)\n' "$AGY_BIN" "$(command -v "$AGY_BIN" || echo 'NOT FOUND')"
+    printf 'PROFILE=%s\n' "$name"
+    printf 'APP_DATA_DIR=%s (exists: %s)\n' "$dir" "$([ -d "$dir" ] && echo yes || echo no)"
+    printf 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1\n'
+    printf 'EXEC=%s --app_data_dir %s\n' "$AGY_BIN" "$dir"
+    ;;
+  run)
+    shift
+    [ "${1:-}" = "--" ] && shift || true
+    def="$(get_default)"
+    [ -n "$def" ] || die "no default profile set (run: agyp default <profile>)"
+    run_agy "$def" "$@"
+    ;;
+  -p|--profile)
+    name="${2:-}"
+    validate_name "$name"
+    shift 2
+    [ "${1:-}" = "--" ] && shift || true
+    run_agy "$name" "$@"
+    ;;
+  *)
+    die "unknown command '$cmd' (run: agyp --help)"
+    ;;
+esac

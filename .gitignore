@@ -1,0 +1,8 @@
+# OS & editor artifacts
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+*.swp
+*.swo
+*~
