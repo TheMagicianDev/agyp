@@ -1,38 +1,46 @@
 # agyp
 
-Lightweight, zero-dependency POSIX `sh` wrapper for running multiple isolated **Antigravity CLI (`agy`)** profiles side by side across concurrent terminal sessions.
+Run multiple isolated **Antigravity CLI (`agy`)** profiles side by side across concurrent terminal sessions.
 
-Instead of relying on a single shared working state, `agyp` gives each profile its own directory, per-profile log file (`--log-file`), detached server mode (`--no-server`), and file-backed token storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`).
+Keep accounts like `work` and `personal` separate in different terminal windows or tabs without logging out and back in.
 
-## Features
+## What It Does
 
-- **Concurrent sessions:** Run `work` and `personal` (or client) accounts simultaneously in separate terminal tabs.
-- **Zero dependencies:** Pure POSIX `sh` (`#!/usr/bin/env sh`) — fast startup, no Node/Python/Go runtime required.
-- **Shared tooling:** Automatically symlinks `skills`, `mcp`, and `history.jsonl` from `~/.gemini/antigravity-cli` into each profile while keeping auth and session state isolated.
-- **Safe defaults:** Strict profile-name validation (`[a-z][a-z0-9_-]{0,31}`), `umask 077` directory/file permissions, atomic `default` pointer updates, and interactive confirmation on `rm`.
-- **Diagnostics:** Built-in `doctor` command to inspect the exact binary, path, log file, and environment passed to `agy`.
+- Runs multiple `agy` accounts simultaneously in separate terminal sessions
+- Lets you manage named profiles and set a default
+- Checks signed-in account status and quota usage per profile
+- Passes extra flags straight through to `agy`
+- Lightweight CLI wrapper with no extra dependencies
 
 ## Installation
 
-### Direct one-liner from GitHub
+Requires the Antigravity CLI (`agy`) to be installed.
+
+### Homebrew
+
+```sh
+brew install TheMagicianDev/tap/agyp
+```
+
+### Install Script
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TheMagicianDev/agyp/main/install.sh | sh
 ```
 
-### Force user-level install (~/.local/bin, no sudo)
+Force user-level install (`~/.local/bin`, no `sudo`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TheMagicianDev/agyp/main/install.sh | sh -s -- --user
 ```
 
-### Force system-wide install (/usr/local/bin)
+Force system-wide install (`/usr/local/bin`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TheMagicianDev/agyp/main/install.sh | sh -s -- --system
 ```
 
-### Verify
+Verify:
 
 ```sh
 agyp --help
@@ -48,15 +56,16 @@ agyp init personal
 # 2. List profiles (* marks the default)
 agyp list
 
-# 3. Launch concurrent sessions in separate terminals
-# Terminal 1 (Project A)
-agyp -p work
+# 3. Check which account is signed in for each profile
+agyp status work
+agyp status personal
 
-# Terminal 2 (Project B)
+# 4. Run profiles side by side in separate terminals
+agyp -p work
 agyp -p personal
 ```
 
-Pass any extra flags straight through to `agy` after `--`:
+Pass extra flags straight through to `agy` after `--`:
 
 ```sh
 agyp -p work -- --model gemini-3.1-pro
@@ -64,36 +73,24 @@ agyp -p work -- --model gemini-3.1-pro
 
 ## Commands
 
-| Command                                       | Description                                   |
-| :-------------------------------------------- | :-------------------------------------------- |
-| `agyp -p <profile> [-- <agy args...>]`        | Launch `agy` using `<profile>`                |
-| `agyp --profile <profile> [-- <agy args...>]` | Alias for `-p`                                |
-| `agyp run [-- <agy args...>]`                 | Launch `agy` using the default profile        |
-| `agyp init <profile> [-- <agy args...>]`      | Create a profile directory and run `login`    |
-| `agyp list` (`ls`)                            | List all profiles (`*` = default)             |
-| `agyp default <profile>`                      | Set the default profile atomically            |
-| `agyp login <profile> [-- <agy args...>]`     | Re-authenticate an existing profile           |
-| `agyp logout <profile>`                       | Log out of `<profile>`                        |
-| `agyp rm <profile> [--force]`                 | Delete a profile (prompts unless `--force`)   |
-| `agyp path <profile>`                         | Print the profile's directory path            |
-| `agyp doctor <profile>`                       | Print resolved `AGY_BIN`, paths, log, and env |
-
-## Configuration
-
-Override defaults with environment variables:
-
-| Variable         | Default                                     | Purpose                                                             |
-| :--------------- | :------------------------------------------ | :------------------------------------------------------------------ |
-| `AGYP_ROOT`      | `${XDG_DATA_HOME:-$HOME/.local/share}/agyp` | Root directory for profiles and `default` file                      |
-| `AGY_SHARED_DIR` | `$HOME/.gemini/antigravity-cli`             | Source directory for symlinked `skills`, `mcp`, and `history.jsonl` |
-| `AGY_BIN`        | `agy`                                       | Path or name of the underlying Antigravity CLI binary               |
-
-## Security Notes
-
-- **File-backed tokens:** `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` requests file-backed token storage where supported by `agy`. Because the current `agy` CLI does not advertise `--app_data_dir`, `agyp` omits it to avoid startup rejection (`must not be absolute`).
-- **Permissions:** `agyp` sets `umask 077` and `chmod 700` on profile directories. Treat `$AGYP_ROOT` like `~/.ssh` — do **not** commit it to Git, sync it to unencrypted cloud storage, or share it.
-- **Verify isolation:** After setting up two profiles, run `agyp doctor <profile>` and `agy usage` in each session to confirm the active account.
+| Command | Description |
+| :--- | :--- |
+| `agyp -p <profile> [-- <agy args...>]` | Launch `agy` using `<profile>` |
+| `agyp --profile <profile> [-- <agy args...>]` | Alias for `-p` |
+| `agyp run [-- <agy args...>]` | Launch `agy` using the default profile |
+| `agyp init <profile> [-- <agy args...>]` | Create a profile and sign in |
+| `agyp list` (`ls`) | List all profiles (`*` = default) |
+| `agyp default <profile>` | Set the default profile |
+| `agyp login <profile> [-- <agy args...>]` | Sign in to a profile |
+| `agyp logout <profile>` | Sign out of a profile |
+| `agyp status <profile>` | Show the signed-in account for a profile |
+| `agyp usage <profile>` | Show quota usage for a profile |
+| `agyp link <profile> <relpath>` | Share an item from your home directory with a profile |
+| `agyp unlink <profile> <relpath>` | Remove a linked item from a profile |
+| `agyp rm <profile> [--force]` | Delete a profile (prompts unless `--force`) |
+| `agyp path <profile>` | Print the profile's directory path |
+| `agyp doctor <profile>` | Run diagnostics for a profile |
 
 ## License
 
-MIT
+[MIT](LICENSE)

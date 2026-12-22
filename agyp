@@ -2,29 +2,49 @@
 set -eu
 umask 077
 
-AGYP_ROOT="${AGYP_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/agyp}"
+REAL_HOME="${AGYP_REAL_HOME:-$HOME}"
+AGYP_ROOT="${AGYP_ROOT:-${XDG_DATA_HOME:-$REAL_HOME/.local/share}/agyp}"
 PROFILES_DIR="$AGYP_ROOT/profiles"
 DEFAULT_FILE="$AGYP_ROOT/default"
-SHARED_DIR="${AGY_SHARED_DIR:-$HOME/.gemini/antigravity-cli}"
 AGY_BIN="${AGY_BIN:-agy}"
+AGYP_LINK_ITEMS="${AGYP_LINK_ITEMS:-.gitconfig .gitignore_global .zshrc .zprofile .bashrc .bash_profile .ssh .npmrc .cargo .rustup}"
+AGYP_SET_TITLE="${AGYP_SET_TITLE:-1}"
 
-mkdir -p "$PROFILES_DIR"
-chmod 700 "$AGYP_ROOT" "$PROFILES_DIR" 2>/dev/null || true
+ensure_root() {
+  mkdir -p "$PROFILES_DIR"
+  chmod 700 "$AGYP_ROOT" "$PROFILES_DIR" 2>/dev/null || true
+}
 
 usage() {
   cat <<'EOF'
 Usage:
-  agyp -p <profile> [-- <agy args...>]      Launch agy with <profile>
+  agyp -p <profile> [-- <agy args...>]       Launch agy with isolated HOME profile
   agyp --profile <profile> [-- <agy args...>]
-  agyp list                                  List profiles (* = default)
-  agyp init <profile> [-- <agy args...>]     Create profile and sign in
-  agyp default <profile>                     Set default profile
-  agyp login <profile> [-- <agy args...>]    Log in to a profile
-  agyp logout <profile>                      Log out of a profile
-  agyp rm <profile> [--force]                Delete a profile (prompts unless --force)
-  agyp path <profile>                        Print profile dir
-  agyp doctor <profile>                      Show resolved binary, dir, log, and env
   agyp run [-- <agy args...>]                Launch the default profile
+  agyp init <profile> [-- <agy args...>]     Create isolated profile HOME and sign in
+  agyp list                                  List profiles (* = default)
+  agyp default <profile>                     Set default profile
+  agyp login <profile> [-- <agy args...>]    Sign in to a profile
+  agyp logout <profile>                      Sign out of a profile
+  agyp status <profile>                      Show signed-in account for a profile
+  agyp usage <profile>                       Show quota usage for a profile
+  agyp link <profile> <relpath>              Symlink a safe $REAL_HOME item into profile HOME
+  agyp unlink <profile> <relpath>            Remove a symlink from profile HOME
+  agyp rm <profile> [--force]                Delete a profile (prompts unless --force)
+  agyp path <profile>                        Print profile HOME path
+  agyp doctor <profile>                      Show resolved binary, paths, isolation checks, and env
+
+Isolation mechanism:
+  Runs agy in your current $PWD with:
+    HOME=<profile>/home
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+    --no-server --log-file <profile>/agy.log
+
+Environment overrides:
+  AGYP_ROOT         Root dir for profiles (default: ~/.local/share/agyp)
+  AGY_BIN           Path or name of agy binary (default: agy)
+  AGYP_LINK_ITEMS   Space-separated dotfiles to symlink from real $HOME
+  AGYP_SET_TITLE    Set terminal pane title to [agyp:<profile>] (default: 1)
 EOF
 }
 
@@ -37,13 +57,23 @@ validate_name() {
   name="${1:-}"
   case "$name" in
     "") die "profile name is required" ;;
-    list|ls|init|default|login|logout|rm|path|doctor|run|help)
+    list|ls|init|default|login|logout|status|usage|link|unlink|rm|path|doctor|run|help)
       die "reserved name: '$name'"
       ;;
   esac
   if ! printf '%s' "$name" | grep -Eq '^[a-z][a-z0-9_-]{0,31}$'; then
     die "invalid profile name '$name' (use lowercase letters, numbers, _, -; max 32 chars, start with letter)"
   fi
+}
+
+is_forbidden_link() {
+  rel="$1"
+  case "$rel" in
+    ""|/*|*..*|.gemini|.gemini/*|Library|Library/*)
+      return 0
+      ;;
+  esac
+  return 1
 }
 
 get_default() {
@@ -54,51 +84,115 @@ get_default() {
 
 set_default_atomic() {
   name="$1"
+  ensure_root
   tmp="$(mktemp "$AGYP_ROOT/.default.XXXXXX")"
   printf '%s\n' "$name" > "$tmp"
   mv -f "$tmp" "$DEFAULT_FILE"
 }
 
-profile_dir() {
+profile_base() {
   printf '%s/%s\n' "$PROFILES_DIR" "$1"
 }
 
-link_shared_assets() {
-  dir="$1"
-  [ -d "$SHARED_DIR" ] || return 0
-  for item in skills mcp history.jsonl; do
-    src="$SHARED_DIR/$item"
-    dst="$dir/$item"
-    if [ -e "$src" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
-      ln -s "$src" "$dst"
+profile_home() {
+  printf '%s/%s/home\n' "$PROFILES_DIR" "$1"
+}
+
+profile_log() {
+  printf '%s/%s/agy.log\n' "$PROFILES_DIR" "$1"
+}
+
+resolve_agy_bin() {
+  if [ -x "$AGY_BIN" ]; then
+    printf '%s\n' "$AGY_BIN"
+    return 0
+  fi
+  resolved="$(command -v "$AGY_BIN" 2>/dev/null || true)"
+  if [ -z "$resolved" ] && [ -x "$REAL_HOME/.local/bin/agy" ]; then
+    resolved="$REAL_HOME/.local/bin/agy"
+  fi
+  [ -n "$resolved" ] || die "binary not found: $AGY_BIN"
+  printf '%s\n' "$resolved"
+}
+
+link_item_into_profile() {
+  home_dir="$1"
+  rel="$2"
+  if is_forbidden_link "$rel"; then
+    die "refusing to link forbidden path '$rel' (would break profile isolation)"
+  fi
+  src="$REAL_HOME/$rel"
+  dst="$home_dir/$rel"
+  [ -e "$src" ] || [ -L "$src" ] || return 0
+  [ -e "$dst" ] || [ -L "$dst" ] && return 0
+  mkdir -p "$(dirname "$dst")"
+  ln -s "$src" "$dst"
+}
+
+link_default_items() {
+  home_dir="$1"
+  for item in $AGYP_LINK_ITEMS; do
+    if is_forbidden_link "$item"; then
+      printf 'agyp: warning: skipping forbidden AGYP_LINK_ITEMS entry: %s\n' "$item" >&2
+      continue
     fi
+    link_item_into_profile "$home_dir" "$item"
   done
 }
 
 ensure_profile() {
   name="$1"
   validate_name "$name"
-  dir="$(profile_dir "$name")"
-  mkdir -p "$dir"
-  chmod 700 "$dir" 2>/dev/null || true
-  link_shared_assets "$dir"
+  ensure_root
+  base="$(profile_base "$name")"
+  home_dir="$(profile_home "$name")"
+  mkdir -p "$base" "$home_dir" "$home_dir/.gemini/antigravity-cli" "$home_dir/.gemini/config"
+  chmod 700 "$base" "$home_dir" "$home_dir/.gemini" "$home_dir/.gemini/antigravity-cli" "$home_dir/.gemini/config" 2>/dev/null || true
+  link_default_items "$home_dir"
 }
 
-build_agy_args() {
-  dir="$1"
-  log_file="$dir/agy.log"
-  set -- --no-server --log-file "$log_file"
-  printf '%s\n' "$@"
+set_pane_title() {
+  name="$1"
+  [ "$AGYP_SET_TITLE" = "1" ] || return 0
+  [ -t 1 ] || return 0
+  cwd_base="$(basename "$PWD")"
+  printf '\033]0;[agyp:%s] %s\007' "$name" "$cwd_base"
 }
 
 run_agy() {
-  name="$1"
-  shift
+  mode="$1" # exec | call
+  name="$2"
+  shift 2
   ensure_profile "$name"
-  dir="$(profile_dir "$name")"
-  log_file="$dir/agy.log"
-  command -v "$AGY_BIN" >/dev/null 2>&1 || die "binary not found: $AGY_BIN"
-  AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 exec "$AGY_BIN" --no-server --log-file "$log_file" "$@"
+  home_dir="$(profile_home "$name")"
+  log_file="$(profile_log "$name")"
+  agy_bin="$(resolve_agy_bin)"
+
+  # Keep the real user's local bin on PATH after HOME is overridden.
+  new_path="$PATH"
+  case ":$new_path:" in
+    *":$REAL_HOME/.local/bin:"*) ;;
+    *) new_path="$REAL_HOME/.local/bin:$new_path" ;;
+  esac
+
+  if [ "$mode" = "exec" ]; then
+    set_pane_title "$name"
+    exec env \
+      HOME="$home_dir" \
+      AGYP_REAL_HOME="$REAL_HOME" \
+      AGYP_PROFILE="$name" \
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
+      PATH="$new_path" \
+      "$agy_bin" --no-server --log-file "$log_file" "$@"
+  else
+    env \
+      HOME="$home_dir" \
+      AGYP_REAL_HOME="$REAL_HOME" \
+      AGYP_PROFILE="$name" \
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
+      PATH="$new_path" \
+      "$agy_bin" --no-server --log-file "$log_file" "$@"
+  fi
 }
 
 cmd="${1:-}"
@@ -114,9 +208,9 @@ case "$cmd" in
       found=1
       name="$(basename "$d")"
       if [ "$name" = "$def" ]; then
-        printf '* %s\t%s\n' "$name" "$d"
+        printf '* %s\t%s/home\n' "$name" "$d"
       else
-        printf '  %s\t%s\n' "$name" "$d"
+        printf '  %s\t%s/home\n' "$name" "$d"
       fi
     done
     [ "$found" -eq 1 ] || echo "No profiles yet. Run: agyp init work"
@@ -127,11 +221,9 @@ case "$cmd" in
     shift 2
     [ "${1:-}" = "--" ] && shift || true
     ensure_profile "$name"
-    dir="$(profile_dir "$name")"
-    log_file="$dir/agy.log"
-    command -v "$AGY_BIN" >/dev/null 2>&1 || die "binary not found: $AGY_BIN"
-    if AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 "$AGY_BIN" --no-server --log-file "$log_file" login "$@"; then
+    if run_agy call "$name" login "$@"; then
       [ -f "$DEFAULT_FILE" ] || set_default_atomic "$name"
+      echo "Profile '$name' is ready. Launch from any folder with: agyp -p $name"
     else
       die "login failed for '$name' (default profile unchanged)"
     fi
@@ -139,7 +231,7 @@ case "$cmd" in
   default)
     name="${2:-}"
     validate_name "$name"
-    [ -d "$(profile_dir "$name")" ] || die "profile '$name' does not exist (run: agyp init $name)"
+    [ -d "$(profile_home "$name")" ] || die "profile '$name' does not exist (run: agyp init $name)"
     set_default_atomic "$name"
     echo "Default profile set to: $name"
     ;;
@@ -148,28 +240,63 @@ case "$cmd" in
     validate_name "$name"
     shift 2
     [ "${1:-}" = "--" ] && shift || true
-    run_agy "$name" login "$@"
+    run_agy exec "$name" login "$@"
     ;;
   logout)
     name="${2:-}"
     validate_name "$name"
-    run_agy "$name" logout
+    run_agy exec "$name" logout
+    ;;
+  status)
+    name="${2:-}"
+    validate_name "$name"
+    [ -d "$(profile_home "$name")" ] || die "profile '$name' does not exist (run: agyp init $name)"
+    run_agy exec "$name" login --status
+    ;;
+  usage)
+    name="${2:-}"
+    validate_name "$name"
+    [ -d "$(profile_home "$name")" ] || die "profile '$name' does not exist (run: agyp init $name)"
+    run_agy exec "$name" usage
+    ;;
+  link)
+    name="${2:-}"
+    rel="${3:-}"
+    validate_name "$name"
+    [ -n "$rel" ] || die "usage: agyp link <profile> <relpath>"
+    is_forbidden_link "$rel" && die "refusing to link forbidden path '$rel'"
+    [ -e "$REAL_HOME/$rel" ] || [ -L "$REAL_HOME/$rel" ] || die "source not found: $REAL_HOME/$rel"
+    ensure_profile "$name"
+    home_dir="$(profile_home "$name")"
+    link_item_into_profile "$home_dir" "$rel"
+    echo "Linked $REAL_HOME/$rel -> $home_dir/$rel"
+    ;;
+  unlink)
+    name="${2:-}"
+    rel="${3:-}"
+    validate_name "$name"
+    [ -n "$rel" ] || die "usage: agyp unlink <profile> <relpath>"
+    home_dir="$(profile_home "$name")"
+    target="$home_dir/$rel"
+    [ -L "$target" ] || die "not a symlink (refusing to delete real data): $target"
+    rm -f "$target"
+    echo "Removed symlink: $target"
     ;;
   rm)
     name="${2:-}"
     force="${3:-}"
     validate_name "$name"
-    dir="$(profile_dir "$name")"
-    [ -d "$dir" ] || die "profile '$name' does not exist"
+    base="$(profile_base "$name")"
+    [ -d "$base" ] || die "profile '$name' does not exist"
     if [ "$force" != "--force" ]; then
-      printf "Delete profile '%s' (%s)? [y/N] " "$name" "$dir"
+      printf "Delete profile '%s' (%s)? [y/N] " "$name" "$base"
       read -r reply
       case "$reply" in
         y|Y|yes|YES) ;;
         *) echo "Cancelled."; exit 0 ;;
       esac
     fi
-    rm -rf "$dir"
+    rm -rf "$base"
     if [ "$(get_default)" = "$name" ]; then
       rm -f "$DEFAULT_FILE"
     fi
@@ -178,33 +305,46 @@ case "$cmd" in
   path)
     name="${2:-}"
     validate_name "$name"
-    profile_dir "$name"
+    profile_home "$name"
     ;;
   doctor)
     name="${2:-}"
     validate_name "$name"
-    dir="$(profile_dir "$name")"
-    log_file="$dir/agy.log"
-    printf 'AGY_BIN=%s (%s)\n' "$AGY_BIN" "$(command -v "$AGY_BIN" || echo 'NOT FOUND')"
+    home_dir="$(profile_home "$name")"
+    log_file="$(profile_log "$name")"
+    agy_bin="$(resolve_agy_bin)"
+    gemini_iso="ok (isolated dir)"
+    if [ -L "$home_dir/.gemini" ]; then
+      gemini_iso="BROKEN (.gemini is a symlink!)"
+    elif [ ! -d "$home_dir/.gemini" ]; then
+      gemini_iso="missing (not initialized yet)"
+    fi
+    printf 'AGY_BIN=%s\n' "$agy_bin"
+    printf 'REAL_HOME=%s\n' "$REAL_HOME"
     printf 'PROFILE=%s\n' "$name"
-    printf 'PROFILE_DIR=%s (exists: %s)\n' "$dir" "$([ -d "$dir" ] && echo yes || echo no)"
+    printf 'PROFILE_HOME=%s (exists: %s)\n' "$home_dir" "$([ -d "$home_dir" ] && echo yes || echo no)"
+    printf 'GEMINI_ISOLATION=%s\n' "$gemini_iso"
     printf 'LOG_FILE=%s\n' "$log_file"
     printf 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1\n'
-    printf 'EXEC=%s --no-server --log-file %s\n' "$AGY_BIN" "$log_file"
+    printf 'LINK_ITEMS=%s\n' "$AGYP_LINK_ITEMS"
+    if [ -f "$log_file" ]; then
+      storage_line="$(grep 'composite_token_storage' "$log_file" 2>/dev/null | tail -n 1 || true)"
+      [ -n "$storage_line" ] && printf 'LAST_STORAGE_LOG=%s\n' "$storage_line"
+    fi
     ;;
   run)
     shift
     [ "${1:-}" = "--" ] && shift || true
     def="$(get_default)"
     [ -n "$def" ] || die "no default profile set (run: agyp default <profile>)"
-    run_agy "$def" "$@"
+    run_agy exec "$def" "$@"
     ;;
   -p|--profile)
     name="${2:-}"
     validate_name "$name"
     shift 2
     [ "${1:-}" = "--" ] && shift || true
-    run_agy "$name" "$@"
+    run_agy exec "$name" "$@"
     ;;
   *)
     die "unknown command '$cmd' (run: agyp --help)"
