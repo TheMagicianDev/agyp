@@ -2,7 +2,7 @@
 
 Lightweight, zero-dependency POSIX `sh` wrapper for running multiple isolated **Antigravity CLI (`agy`)** profiles side by side across concurrent terminal sessions.
 
-Instead of overwriting a single shared OS keyring login every time you switch projects, `agyp` isolates each profile into its own data directory (`--app_data_dir`) and file-backed token storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`).
+Instead of relying on a single shared working state, `agyp` gives each profile its own directory, per-profile log file (`--log-file`), detached server mode (`--no-server`), and file-backed token storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`).
 
 ## Features
 
@@ -10,11 +10,11 @@ Instead of overwriting a single shared OS keyring login every time you switch pr
 - **Zero dependencies:** Pure POSIX `sh` (`#!/usr/bin/env sh`) — fast startup, no Node/Python/Go runtime required.
 - **Shared tooling:** Automatically symlinks `skills`, `mcp`, and `history.jsonl` from `~/.gemini/antigravity-cli` into each profile while keeping auth and session state isolated.
 - **Safe defaults:** Strict profile-name validation (`[a-z][a-z0-9_-]{0,31}`), `umask 077` directory/file permissions, atomic `default` pointer updates, and interactive confirmation on `rm`.
-- **Diagnostics:** Built-in `doctor` command to inspect the exact binary, path, and environment passed to `agy`.
+- **Diagnostics:** Built-in `doctor` command to inspect the exact binary, path, log file, and environment passed to `agy`.
 
 ## Installation
 
-### Direct one-liner from GitHub (replace OWNER/REPO/BRANCH)
+### Direct one-liner from GitHub
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TheMagicianDev/agyp/main/install.sh | sh
@@ -75,8 +75,8 @@ agyp -p work -- --model gemini-3.1-pro
 | `agyp login <profile> [-- <agy args...>]`     | Re-authenticate an existing profile           |
 | `agyp logout <profile>`                       | Log out of `<profile>`                        |
 | `agyp rm <profile> [--force]`                 | Delete a profile (prompts unless `--force`)   |
-| `agyp path <profile>`                         | Print the profile's data directory path       |
-| `agyp doctor <profile>`                       | Print resolved `AGY_BIN`, paths, and env vars |
+| `agyp path <profile>`                         | Print the profile's directory path            |
+| `agyp doctor <profile>`                       | Print resolved `AGY_BIN`, paths, log, and env |
 
 ## Configuration
 
@@ -90,9 +90,9 @@ Override defaults with environment variables:
 
 ## Security Notes
 
-- **File-backed tokens:** Because `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` bypasses the shared OS keyring so profiles do not collide, OAuth tokens are stored as local files inside `$AGYP_ROOT/profiles/<name>/`.
+- **File-backed tokens:** `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` requests file-backed token storage where supported by `agy`. Because the current `agy` CLI does not advertise `--app_data_dir`, `agyp` omits it to avoid startup rejection (`must not be absolute`).
 - **Permissions:** `agyp` sets `umask 077` and `chmod 700` on profile directories. Treat `$AGYP_ROOT` like `~/.ssh` — do **not** commit it to Git, sync it to unencrypted cloud storage, or share it.
-- **Verify isolation:** After setting up two profiles, run `agyp doctor <profile>` and confirm each concurrent terminal session displays its expected account email.
+- **Verify isolation:** After setting up two profiles, run `agyp doctor <profile>` and `agy usage` in each session to confirm the active account.
 
 ## License
 
