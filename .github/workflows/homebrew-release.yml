@@ -1,0 +1,124 @@
+name: Update Homebrew Formula
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to publish (e.g. v0.0.2)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-release
+  cancel-in-progress: false
+
+env:
+  TAP_REPO: TheMagicianDev/homebrew-tap
+  FORMULA_PATH: Formula/agyp.rb
+
+jobs:
+  update-formula:
+    name: Update Formula/agyp.rb
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check tap token secret
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::error::Missing HOMEBREW_TAP_GITHUB_TOKEN repository secret."
+            exit 1
+          fi
+
+      - name: Resolve and validate tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "::error::Tag '$TAG' does not match expected semver format (e.g. v0.0.2)."
+            exit 1
+          fi
+
+          TARBALL_URL="https://github.com/${REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
+          {
+            echo "tag=$TAG"
+            echo "tarball_url=$TARBALL_URL"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download release tarball and compute SHA-256
+        id: checksum
+        env:
+          TARBALL_URL: ${{ steps.meta.outputs.tarball_url }}
+        run: |
+          TMP_TAR="$(mktemp)"
+          trap 'rm -f "$TMP_TAR"' EXIT
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$TARBALL_URL" -o "$TMP_TAR"
+          [ -s "$TMP_TAR" ] || { echo "::error::Downloaded tarball is empty."; exit 1; }
+
+          SHA256="$(sha256sum "$TMP_TAR" | awk '{print $1}')"
+          if ! printf '%s' "$SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::Invalid SHA-256 checksum: $SHA256"
+            exit 1
+          fi
+
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TAP_REPO }}
+          token: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          path: homebrew-tap
+          persist-credentials: true
+
+      - name: Update and validate formula
+        working-directory: homebrew-tap
+        env:
+          TARBALL_URL: ${{ steps.meta.outputs.tarball_url }}
+          TARBALL_SHA256: ${{ steps.checksum.outputs.sha256 }}
+        run: |
+          ruby -e '
+            path = ENV.fetch("FORMULA_PATH")
+            url = ENV.fetch("TARBALL_URL")
+            sha = ENV.fetch("TARBALL_SHA256")
+            content = File.read(path)
+            content.gsub!(/^  # TODO:.*\n/, "")
+            raise "url line not found in #{path}" unless content.sub!(/^  url ".*"$/, %(  url "#{url}"))
+            raise "sha256 line not found in #{path}" unless content.sub!(/^  sha256 ".*"$/, %(  sha256 "#{sha}"))
+            File.write(path, content)
+          '
+          ruby -c "$FORMULA_PATH"
+
+      - name: Commit and push formula update
+        working-directory: homebrew-tap
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if git diff --quiet -- "$FORMULA_PATH"; then
+            echo "Formula is already up to date for $TAG."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$FORMULA_PATH"
+          git commit -m "agyp ${TAG}"
+          git push origin HEAD:main
